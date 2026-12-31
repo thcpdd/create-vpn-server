@@ -144,6 +144,7 @@ def parse_port(value):
 
 
 class RequestHandler(BaseHTTPRequestHandler):
+    timeout = 10
 
     def log_message(self, format, *args):
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), format % args))
@@ -257,15 +258,35 @@ def is_tls_enabled():
     return os.path.isfile(CERT_FILE) and os.path.isfile(KEY_FILE)
 
 
+class SubHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 128
+
+    def __init__(self, server_address, RequestHandlerClass, ssl_context=None):
+        super().__init__(server_address, RequestHandlerClass)
+        self.ssl_context = ssl_context
+
+    def finish_request(self, request, client_address):
+        if self.ssl_context is not None:
+            request.settimeout(self.RequestHandlerClass.timeout)
+            try:
+                request = self.ssl_context.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, OSError):
+                return
+            with request:
+                super().finish_request(request, client_address)
+            return
+        super().finish_request(request, client_address)
+
+
 def main():
     port = load_port()
-    server = ThreadingHTTPServer((LISTEN_HOST, port), RequestHandler)
+    ssl_context = None
     scheme = "http"
     if is_tls_enabled():
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(certfile=CERT_FILE, keyfile=KEY_FILE)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ssl_context.load_cert_chain(certfile=CERT_FILE, keyfile=KEY_FILE)
         scheme = "https"
+    server = SubHTTPServer((LISTEN_HOST, port), RequestHandler, ssl_context=ssl_context)
     print("Clash 订阅服务器已启动: %s://%s:%s" % (scheme, LISTEN_HOST, port), file=sys.stderr)
     token = load_token()
     if token:
